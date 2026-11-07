@@ -37,20 +37,18 @@
 const QStringList ModrinthPackExportTask::PREFIXES({ "mods/", "coremods/", "resourcepacks/", "texturepacks/", "shaderpacks/" });
 const QStringList ModrinthPackExportTask::FILE_EXTENSIONS({ "jar", "litemod", "zip" });
 
-ModrinthPackExportTask::ModrinthPackExportTask(const QString& name,
-                                               const QString& version,
+ModrinthPackExportTask::ModrinthPackExportTask(const QString& version,
                                                const QString& summary,
                                                bool optionalFiles,
                                                MinecraftInstance* instance,
-                                               const QString& output,
+                                               QList<ExportJob> jobs,
                                                MMCZip::FilterFileFunction filter)
-    : name(name)
-    , version(version)
+    : version(version)
     , summary(summary)
     , optionalFiles(optionalFiles)
     , instance(instance)
     , gameRoot(instance->gameRoot())
-    , output(output)
+    , jobs(std::move(jobs))
     , filter(std::move(filter))
 {}
 
@@ -119,9 +117,34 @@ void ModrinthPackExportTask::collectHashes()
         auto sha512 = Hashing::hash(data, Hashing::Algorithm::Sha512);
 
         auto allMods = instance->loaderModList()->allMods();
+        const Mod* mod = nullptr;
         if (auto modIter = std::find_if(allMods.begin(), allMods.end(), [&file](Mod* mod) { return mod->fileinfo() == file; });
             modIter != allMods.end()) {
-            const Mod* mod = *modIter;
+            mod = *modIter;
+        }
+
+        // skip mods whose side conflicts with every export job
+        // (a file matching any job is hashed/resolved once, shared by all jobs)
+        if (mod != nullptr) {
+            const auto modSide = mod->metadata() != nullptr ? mod->metadata()->side : mod->details().side;
+            const bool matchesAnyJob = std::any_of(jobs.cbegin(), jobs.cend(), [modSide](const ExportJob& job) {
+                if (job.targetSide == ModPlatform::SideType::UniversalSide || modSide == ModPlatform::SideType::UniversalSide ||
+                    modSide == ModPlatform::SideType::NoSide)
+                    return true;
+                if (job.targetSide == ModPlatform::SideType::ServerSide)
+                    return modSide != ModPlatform::SideType::ClientSide;
+                if (job.targetSide == ModPlatform::SideType::ClientSide)
+                    return modSide != ModPlatform::SideType::ServerSide;
+                return true;
+            });
+            if (!matchesAnyJob) {
+                qDebug() << "Skipping" << relative << "for side export (" << modSide.toString() << ")";
+                sideExcludedFiles.append(relative);
+                continue;
+            }
+        }
+
+        if (mod != nullptr) {
             if (mod->metadata() != nullptr) {
                 const QUrl& url = mod->metadata()->url;
                 // ensure the url is permitted on modrinth.com
@@ -151,7 +174,7 @@ void ModrinthPackExportTask::collectHashes()
 void ModrinthPackExportTask::makeApiRequest()
 {
     if (pendingHashes.isEmpty()) {
-        buildZip();
+        buildZips();
     } else {
         setStatus(tr("Finding versions for hashes..."));
         auto [versionsTask, response] = ModrinthAPI::currentVersions(pendingHashes.values(), "sha512");
@@ -193,17 +216,43 @@ void ModrinthPackExportTask::parseApiResponse(QByteArray* response)
         }
     }
     pendingHashes.clear();
-    buildZip();
+    buildZips();
 }
 
-void ModrinthPackExportTask::buildZip()
+void ModrinthPackExportTask::buildZips()
 {
-    setStatus(tr("Adding files..."));
+    buildIndex = 0;
+    buildNextZip();
+}
 
-    auto zipTask = makeShared<MMCZip::ExportToZipTask>(output, gameRoot, files, "overrides/", true);
-    zipTask->addExtraFile("modrinth.index.json", generateIndex());
+// Writes one pack per job, sequentially. Hashing and Modrinth lookups already
+// happened once (see collectHashes), so only the zip copies are repeated.
+void ModrinthPackExportTask::buildNextZip()
+{
+    if (buildIndex >= jobs.size()) {
+        emitSucceeded();
+        return;
+    }
 
-    zipTask->setExcludeFiles(resolvedFiles.keys());
+    const ExportJob& job = jobs.at(buildIndex);
+
+    setStatus(tr("Adding files for %1...").arg(job.name));
+
+    auto zipTask = makeShared<MMCZip::ExportToZipTask>(job.output, gameRoot, files, "overrides/", true);
+    zipTask->addExtraFile("modrinth.index.json", generateIndex(job));
+
+    QList<QString> excludeFiles = resolvedFiles.keys();
+    excludeFiles << sideExcludedFiles;
+    // resolved files drawn for the other jobs must not leak into this pack's overrides either
+    for (auto iterator = resolvedFiles.constBegin(); iterator != resolvedFiles.constEnd(); ++iterator) {
+        if (iterator->side == ModPlatform::SideType::NoSide)
+            continue;
+        const bool sideConflict = (job.targetSide == ModPlatform::SideType::ServerSide && iterator->side == ModPlatform::SideType::ClientSide) ||
+                                  (job.targetSide == ModPlatform::SideType::ClientSide && iterator->side == ModPlatform::SideType::ServerSide);
+        if (sideConflict)
+            excludeFiles.append(iterator.key());
+    }
+    zipTask->setExcludeFiles(excludeFiles);
 
     auto progressStep = std::make_shared<TaskStepProgress>();
     connect(zipTask.get(), &Task::finished, this, [this, progressStep] {
@@ -211,7 +260,10 @@ void ModrinthPackExportTask::buildZip()
         stepProgress(*progressStep);
     });
 
-    connect(zipTask.get(), &Task::succeeded, this, &ModrinthPackExportTask::emitSucceeded);
+    connect(zipTask.get(), &Task::succeeded, this, [this] {
+        ++buildIndex;
+        buildNextZip();
+    });
     connect(zipTask.get(), &Task::aborted, this, &ModrinthPackExportTask::emitAborted);
     connect(zipTask.get(), &Task::failed, this, [this, progressStep](QString reason) {
         progressStep->state = TaskStepState::Failed;
@@ -232,12 +284,12 @@ void ModrinthPackExportTask::buildZip()
     zipTask->start();
 }
 
-QByteArray ModrinthPackExportTask::generateIndex()
+QByteArray ModrinthPackExportTask::generateIndex(const ExportJob& job)
 {
     QJsonObject out;
     out["formatVersion"] = 1;
     out["game"] = "minecraft";
-    out["name"] = name;
+    out["name"] = job.name;
     out["versionId"] = version;
     if (!summary.isEmpty()) {
         out["summary"] = summary;
@@ -275,6 +327,14 @@ QByteArray ModrinthPackExportTask::generateIndex()
 
     QJsonArray filesOut;
     for (auto iterator = resolvedFiles.constBegin(); iterator != resolvedFiles.constEnd(); iterator++) {
+        // files drawn for the other jobs do not belong in this job's index
+        if (iterator->side != ModPlatform::SideType::NoSide) {
+            const bool sideConflict = (job.targetSide == ModPlatform::SideType::ServerSide && iterator->side == ModPlatform::SideType::ClientSide) ||
+                                      (job.targetSide == ModPlatform::SideType::ClientSide && iterator->side == ModPlatform::SideType::ServerSide);
+            if (sideConflict)
+                continue;
+        }
+
         QJsonObject fileOut;
 
         QString path = iterator.key();
@@ -284,20 +344,29 @@ QByteArray ModrinthPackExportTask::generateIndex()
 
         // detect disabled mod
         const QFileInfo pathInfo(path);
-        if (optionalFiles && pathInfo.suffix() == "disabled") {
+        const bool isDisabled = optionalFiles && pathInfo.suffix() == "disabled";
+        if (isDisabled) {
             // rename it
             path = pathInfo.dir().filePath(pathInfo.completeBaseName());
-            env["client"] = "optional";
-            env["server"] = "optional";
-        } else {
-            env["client"] = "required";
-            env["server"] = "required";
         }
 
-        // a server side mod does not imply that the mod does not work on the client
-        // however, if a mrpack mod is marked as server-only it will not install on the client
-        if (iterator->side == ModPlatform::SideType::ClientSide) {
+        if (job.targetSide == ModPlatform::SideType::ServerSide) {
+            // server pack: everything in it is for the server only
+            env["client"] = "unsupported";
+            env["server"] = isDisabled ? "optional" : "required";
+        } else if (job.targetSide == ModPlatform::SideType::ClientSide) {
+            // client pack: everything in it is for the client only
+            env["client"] = isDisabled ? "optional" : "required";
             env["server"] = "unsupported";
+        } else {
+            env["client"] = isDisabled ? "optional" : "required";
+            env["server"] = isDisabled ? "optional" : "required";
+
+            // a server side mod does not imply that the mod does not work on the client
+            // however, if a mrpack mod is marked as server-only it will not install on the client
+            if (iterator->side == ModPlatform::SideType::ClientSide) {
+                env["server"] = "unsupported";
+            }
         }
 
         fileOut["env"] = env;

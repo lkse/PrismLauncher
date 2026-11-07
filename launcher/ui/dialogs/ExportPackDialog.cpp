@@ -44,6 +44,12 @@ ExportPackDialog::ExportPackDialog(MinecraftInstance* instance, QWidget* parent,
     m_ui->version->setText(instance->settings()->get("ExportVersion").toString());
     m_ui->optionalFiles->setChecked(instance->settings()->get("ExportOptionalFiles").toBool());
 
+    // bitmask: 1 = singleplayer, 2 = client, 4 = server
+    const int exportSide = instance->settings()->get("ExportSide").toInt();
+    m_ui->exportSingleplayer->setChecked(exportSide & 1 || exportSide == 0);
+    m_ui->exportClient->setChecked(exportSide & 2);
+    m_ui->exportServer->setChecked(exportSide & 4);
+
     connect(m_ui->recommendedMemoryCheckBox, &QCheckBox::toggled, m_ui->recommendedMemory, &QWidget::setEnabled);
 
     if (m_provider == ModPlatform::ResourceProvider::MODRINTH) {
@@ -57,6 +63,9 @@ ExportPackDialog::ExportPackDialog(MinecraftInstance* instance, QWidget* parent,
         m_ui->summary->setPlainText(instance->settings()->get("ExportSummary").toString());
     } else {
         setWindowTitle(tr("Export CurseForge Pack"));
+
+        // side-specific exports are a Modrinth concept (mrpack env); CurseForge packs cannot express them
+        m_ui->exportSideGroup->hide();
 
         m_ui->summaryLabel->hide();
         m_ui->summary->hide();
@@ -144,6 +153,10 @@ void ExportPackDialog::done(int result)
     settings->set("ExportName", m_ui->name->text());
     settings->set("ExportVersion", m_ui->version->text());
     settings->set("ExportOptionalFiles", m_ui->optionalFiles->isChecked());
+    // bitmask: 1 = singleplayer, 2 = client, 4 = server
+    const int exportSide = (m_ui->exportSingleplayer->isChecked() ? 1 : 0) | (m_ui->exportClient->isChecked() ? 2 : 0) |
+                           (m_ui->exportServer->isChecked() ? 4 : 0);
+    settings->set("ExportSide", exportSide);
 
     if (m_provider == ModPlatform::ResourceProvider::MODRINTH)
         settings->set("ExportSummary", m_ui->summary->toPlainText());
@@ -179,8 +192,37 @@ void ExportPackDialog::done(int result)
 
         Task* task;
         if (m_provider == ModPlatform::ResourceProvider::MODRINTH) {
-            task = new ModrinthPackExportTask(name, m_ui->version->text(), m_ui->summary->toPlainText(), m_ui->optionalFiles->isChecked(),
-                                              m_instance, output, std::bind(&FileIgnoreProxy::filterFile, m_proxy, std::placeholders::_1));
+            struct SideJob {
+                ModPlatform::SideType side;
+                QString suffix;
+            };
+            const QList<SideJob> sideJobs = {
+                { ModPlatform::SideType::UniversalSide, "-single" },
+                { ModPlatform::SideType::ClientSide, "-client" },
+                { ModPlatform::SideType::ServerSide, "-server" },
+            };
+            QList<ModrinthPackExportTask::ExportJob> jobs;
+            const bool multiExport = (m_ui->exportSingleplayer->isChecked() ? 1 : 0) + (m_ui->exportClient->isChecked() ? 1 : 0) +
+                                     (m_ui->exportServer->isChecked() ? 1 : 0) > 1;
+            const QString ext = output.endsWith(".zip") ? ".zip" : ".mrpack";
+            const QString baseOutput = output.left(output.size() - ext.size());
+            for (const auto& sideJob : sideJobs) {
+                const bool selected = (sideJob.side == ModPlatform::SideType::UniversalSide && m_ui->exportSingleplayer->isChecked()) ||
+                                      (sideJob.side == ModPlatform::SideType::ClientSide && m_ui->exportClient->isChecked()) ||
+                                      (sideJob.side == ModPlatform::SideType::ServerSide && m_ui->exportServer->isChecked());
+                if (selected) {
+                    ModrinthPackExportTask::ExportJob job;
+                    job.name = multiExport ? name + sideJob.suffix : name;
+                    job.output = multiExport ? baseOutput + sideJob.suffix + ext : output;
+                    job.targetSide = sideJob.side;
+                    jobs.append(job);
+                }
+            }
+            if (jobs.isEmpty()) {
+                jobs.append({ name, output, ModPlatform::SideType::UniversalSide });
+            }
+            task = new ModrinthPackExportTask(m_ui->version->text(), m_ui->summary->toPlainText(), m_ui->optionalFiles->isChecked(),
+                                              m_instance, jobs, std::bind(&FileIgnoreProxy::filterFile, m_proxy, std::placeholders::_1));
         } else {
             FlamePackExportOptions options{};
 

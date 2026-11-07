@@ -30,12 +30,17 @@
 class ModrinthPackExportTask : public Task {
     Q_OBJECT
    public:
-    ModrinthPackExportTask(const QString& name,
-                           const QString& version,
+    struct ExportJob {
+        QString name;
+        QString output;
+        ModPlatform::SideType targetSide = ModPlatform::SideType::UniversalSide;
+    };
+
+    ModrinthPackExportTask(const QString& version,
                            const QString& summary,
                            bool optionalFiles,
                            MinecraftInstance* instance,
-                           const QString& output,
+                           QList<ExportJob> jobs,
                            MMCZip::FilterFileFunction filter);
 
    protected:
@@ -53,23 +58,31 @@ class ModrinthPackExportTask : public Task {
     static const QStringList FILE_EXTENSIONS;
 
     // inputs
-    const QString name, version, summary;
+    const QString version, summary;
     const bool optionalFiles;
     MinecraftInstance* instance;
     const QDir gameRoot;
-    const QString output;
+    // Fan-out jobs (e.g. singleplayer + client + server): file enumeration,
+    // hashing and Modrinth lookups run once and are shared by all jobs.
+    // UniversalSide jobs export everything; ClientSide/ServerSide jobs only
+    // include mods for the matching side plus universal mods.
+    const QList<ExportJob> jobs;
     const MMCZip::FilterFileFunction filter;
 
     QFileInfoList files;
     QMap<QString, QString> pendingHashes;
     QMap<QString, ResolvedFile> resolvedFiles;
+    // files skipped because their side conflicts with every job; must not land in overrides either
+    QStringList sideExcludedFiles;
+    int buildIndex = 0;
     Task::Ptr task;
 
     void collectFiles();
     void collectHashes();
     void makeApiRequest();
     void parseApiResponse(QByteArray* response);
-    void buildZip();
+    void buildZips();
+    void buildNextZip();
 
-    QByteArray generateIndex();
+    QByteArray generateIndex(const ExportJob& job);
 };

@@ -213,6 +213,42 @@
         </property>
        </widget>
       </item>
+      <item>
+       <widget class="QGroupBox" name="exportSideGroup">
+        <property name="title">
+         <string>&amp;Export for</string>
+        </property>
+        <property name="toolTip">
+         <string>Select one or more export targets. Singleplayer exports everything (current behavior). Client/Server exports only include mods for that side. When more than one is selected, each file gets a -single/-client/-server suffix.</string>
+        </property>
+        <layout class="QHBoxLayout" name="exportSideLayout">
+         <item>
+          <widget class="QCheckBox" name="exportSingleplayer">
+           <property name="text">
+            <string>Singleplayer (all files)</string>
+           </property>
+           <property name="checked">
+            <bool>true</bool>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QCheckBox" name="exportClient">
+           <property name="text">
+            <string>Client only</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QCheckBox" name="exportServer">
+           <property name="text">
+            <string>Server only</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </widget>
+      </item>
      </layout>
     </widget>
    </item>
