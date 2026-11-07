@@ -294,6 +294,14 @@ ModDetails ReadFabricModInfo(const QByteArray& contents)
     details.mod_id = object.value("id").toString();
     details.version = object.value("version").toString();
 
+    if (const QString environment = object.value("environment").toString(); !environment.isEmpty()) {
+        if (environment == "client") {
+            details.side = ModPlatform::SideType::ClientSide;
+        } else if (environment == "server") {
+            details.side = ModPlatform::SideType::ServerSide;
+        }
+    }
+
     details.name = object.contains("name") ? object.value("name").toString() : details.mod_id;
     details.description = object.value("description").toString();
 

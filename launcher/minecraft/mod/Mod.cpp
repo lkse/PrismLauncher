@@ -227,7 +227,7 @@ auto Mod::side() const -> QString
         return metadata()->side.toString();
     }
 
-    return ModPlatform::SideType(ModPlatform::SideType::UniversalSide).toString();
+    return m_localDetails.side.toString();
 }
 
 auto Mod::mcVersions() const -> QStringList

@@ -142,5 +142,8 @@ struct ModDetails {
 
     QStringList dependencies = {};
 
+    /* Side(s) the mod runs on, from fabric.mod.json "environment" ("client"/"server"/*) */
+    ModPlatform::SideType side = ModPlatform::SideType::UniversalSide;
+
     ModPlatform::ModLoaderType loader = {};
 };
