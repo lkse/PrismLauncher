@@ -126,7 +126,23 @@ void ImportPage::updateState()
             // format of url curseforge://install?addonId=IDHERE&fileId=IDHERE
             QUrlQuery query(url);
             if (query.allQueryItemValues("addonId").isEmpty() || query.allQueryItemValues("fileId").isEmpty()) {
-                qDebug() << "Invalid curseforge link:" << url;
+                // format of 7-day share links: curseforge://install?gameId=432&code=CODEHERE
+                const auto codes = query.allQueryItemValues("code");
+                if (codes.isEmpty()) {
+                    CustomMessageBox::selectable(this, tr("Error"),
+                                                 tr("Invalid curseforge link: missing addonId, fileId or code."),
+                                                 QMessageBox::Critical)
+                        ->show();
+                    return;
+                }
+                // The CurseForge app resolves share links against the shared-profile API,
+                // which returns the modpack zip as a direct download. Treat the resolved
+                // link like any other direct download URL.
+                url = QUrl(QStringLiteral("https://api.curseforge.com/v1/shared-profile/") + codes.first());
+                QFileInfo fi(url.fileName());
+                auto extra_info = QMap(m_extra_info);
+                dialog->setSuggestedPack(fi.completeBaseName(), new InstanceImportTask(url, false, this, std::move(extra_info)));
+                dialog->setSuggestedIcon("default");
                 return;
             }
             auto addonId = query.allQueryItemValues("addonId")[0];
