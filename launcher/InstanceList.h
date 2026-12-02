@@ -146,6 +146,8 @@ class InstanceList : public QAbstractListModel {
      */
     bool commitStagedInstance(const QString& keyPath, const InstanceTask& instanceTask, QString groupName);
 
+    int64_t getTotalPlayTime();
+
     Qt::DropActions supportedDragActions() const override;
 
     Qt::DropActions supportedDropActions() const override;
@@ -176,7 +178,7 @@ class InstanceList : public QAbstractListModel {
     void instanceDirContentsChanged(const QString& path);
 
    private:
-    void migrateTotalPlayTime();
+    void updateTotalPlayTime();
     void add(std::vector<std::unique_ptr<MinecraftInstance>>& list);
     void loadGroupList();
     void saveGroupList();
@@ -187,6 +189,7 @@ class InstanceList : public QAbstractListModel {
     void decreaseGroupCount(const QString& group);
 
    private:
+    int64_t m_totalPlayTime = 0;
     std::vector<std::unique_ptr<MinecraftInstance>> m_instances;
     // id -> refs
     QMap<QString, GroupData> m_groupDataCache;

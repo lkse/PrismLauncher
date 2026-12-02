@@ -613,28 +613,18 @@ InstanceList::InstListError InstanceList::loadList()
     if (!newList.empty()) {
         add(newList);
     }
-    migrateTotalPlayTime();
+    updateTotalPlayTime();
     return NoError;
 }
 
-void InstanceList::migrateTotalPlayTime()
+void InstanceList::updateTotalPlayTime()
 {
-    if (APPLICATION->playtimeSettings()->get("TotalPlayTimeMigrated").toBool()) {
-        return;
-    }
-
-    qint64 existingTotal = 0;
+    m_totalPlayTime = 0;
     for (const auto& itr : m_instances) {
         if (itr->countTimePlayed()) {
-            existingTotal += itr->totalTimePlayed();
+            m_totalPlayTime += itr->totalTimePlayed();
         }
     }
-
-    qint64 current = APPLICATION->playtimeSettings()->get("TotalPlayTime").toLongLong();
-    APPLICATION->playtimeSettings()->set("TotalPlayTime", current + existingTotal);
-    APPLICATION->playtimeSettings()->set("TotalPlayTimeMigrated", true);
-
-    qDebug() << "Migrated" << existingTotal << "seconds of existing instance playtime into global TotalPlayTime.";
 }
 
 void InstanceList::saveNow()
@@ -720,6 +710,7 @@ void InstanceList::propertiesChanged(MinecraftInstance* inst)
     int i = getInstIndex(inst);
     if (i != -1) {
         emit dataChanged(index(i), index(i));
+        updateTotalPlayTime();
     }
 }
 
@@ -936,7 +927,7 @@ void InstanceList::instanceDirContentsChanged(const QString& path)
 void InstanceList::on_InstFolderChanged([[maybe_unused]] const Setting& setting, [[maybe_unused]] const QVariant& value)
 {
     QString instDir = m_globalSettings->get("InstanceDir").toString();
-    QStringList additionalDirs = m_globalSettings->get("AdditionalInstanceDirs").toStringList();
+    const QStringList additionalDirs = Json::toStringList(m_globalSettings->get("AdditionalInstanceDirs").toString());
 
     QStringList newDirs;
     QStringList candidates;
@@ -1200,6 +1191,12 @@ bool InstanceList::commitStagedInstance(const QString& path, const InstanceTask&
 
     saveGroupList();
     return true;
+}
+
+int64_t InstanceList::getTotalPlayTime()
+{
+    updateTotalPlayTime();
+    return m_totalPlayTime;
 }
 
 #include "InstanceList.moc"
