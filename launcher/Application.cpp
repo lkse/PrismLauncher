@@ -45,6 +45,7 @@
 
 #include "DataMigrationTask.h"
 #include "java/JavaInstallList.h"
+#include "modplatform/modrinth/ModrinthOAuth.h"
 #include "net/PasteUpload.h"
 #include "tasks/Task.h"
 #include "tools/GenericProfiler.h"
@@ -90,6 +91,7 @@
 
 #include <QAccessible>
 #include <QCommandLineParser>
+#include <QDateTime>
 #include <QDebug>
 #include <QDir>
 #include <QFileInfo>
@@ -902,6 +904,13 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
 
         m_settings->registerSetting("FallbackMRBlockedMods", true);
         m_settings->registerSetting("ModrinthToken", "");
+
+        // Modrinth OAuth (bearer credentials obtained via browser login)
+        m_settings->registerSetting("ModrinthOAuthClientID", "");
+        m_settings->registerSetting("ModrinthOAuthClientSecret", "");
+        m_settings->registerSetting("ModrinthOAuthToken", "");
+        m_settings->registerSetting("ModrinthOAuthTokenExpiry", "");
+        m_settings->registerSetting("ModrinthOAuthUsername", "");
         m_settings->registerSetting("UserAgentOverride", "");
 
         // FTBApp instances
@@ -1935,6 +1944,12 @@ QString Application::getFlameAPIKey()
 
 QString Application::getModrinthAPIToken()
 {
+    // Prefer the OAuth bearer token while it is valid; fall back to a manually entered token.
+    const QString oauthToken = ModrinthOAuth::storedToken();
+    if (!oauthToken.isEmpty()) {
+        return oauthToken;
+    }
+
     QString tokenOverride = m_settings->get("ModrinthToken").toString();
     if (!tokenOverride.isEmpty()) {
         return tokenOverride;

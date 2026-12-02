@@ -110,6 +110,8 @@ class InstanceList : public QAbstractListModel {
     int getInstIndex(MinecraftInstance* inst) const;
     /* O(n) */
     MinecraftInstance* getInstanceByManagedName(const QString& managedName) const;
+    /// All instances carrying this pack id. Normally zero or one; more than one means a UUID collision.
+    QList<MinecraftInstance*> getInstancesByPackUuid(const QString& packUuid) const;
     QModelIndex getInstanceIndexById(const QString& id) const;
     QStringList getGroups();
     bool isGroupCollapsed(const QString& groupName);

@@ -41,6 +41,8 @@
 
 #include "ui/pages/BasePage.h"
 
+class ModrinthOAuth;
+
 namespace Ui {
 class APIPage;
 }
@@ -66,7 +68,12 @@ class APIPage : public QWidget, public BasePage {
     void updateBaseURLPlaceholder(int index);
     void loadSettings();
     void applySettings();
+    void refreshOAuthStatus();
+    void onModrinthLoggedIn(const QString& username);
+    void onModrinthLoggedOut();
+    void onModrinthLoginFailed(const QString& reason);
 
    private:
     Ui::APIPage* ui;
+    ModrinthOAuth* m_modrinthOAuth = nullptr;
 };

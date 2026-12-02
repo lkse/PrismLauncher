@@ -49,6 +49,7 @@
 
 #include "Application.h"
 #include "BuildConfig.h"
+#include "modplatform/modrinth/ModrinthOAuth.h"
 #include "net/PasteUpload.h"
 #include "settings/SettingsObject.h"
 #include "tools/BaseProfiler.h"
@@ -84,6 +85,23 @@ APIPage::APIPage(QWidget* parent) : QWidget(parent), ui(new Ui::APIPage)
     ui->resourceURL->setPlaceholderText(BuildConfig.DEFAULT_RESOURCE_BASE);
     ui->legacyFMLLibsURL->setPlaceholderText(BuildConfig.LEGACY_FMLLIBS_BASE_URL);
     ui->userAgentLineEdit->setPlaceholderText(BuildConfig.USER_AGENT);
+
+    m_modrinthOAuth = new ModrinthOAuth(this);
+    connect(m_modrinthOAuth, &ModrinthOAuth::loggedIn, this, &APIPage::onModrinthLoggedIn);
+    connect(m_modrinthOAuth, &ModrinthOAuth::loggedOut, this, &APIPage::onModrinthLoggedOut);
+    connect(m_modrinthOAuth, &ModrinthOAuth::loginFailed, this, &APIPage::onModrinthLoginFailed);
+    connect(m_modrinthOAuth, &ModrinthOAuth::loginStatus, this, [this](const QString& status) {
+        ui->modrinthOAuthStatus->setText(status);
+    });
+    connect(ui->modrinthLoginButton, &QPushButton::clicked, this, [this] {
+        if (m_modrinthOAuth->isLoggedIn()) {
+            m_modrinthOAuth->logout();
+        } else {
+            applySettings();
+            ui->modrinthLoginButton->setEnabled(false);
+            m_modrinthOAuth->startLogin();
+        }
+    });
 
     loadSettings();
 
@@ -151,6 +169,9 @@ void APIPage::loadSettings()
     ui->flameKey->setText(flameKey);
     QString modrinthToken = s->get("ModrinthToken").toString();
     ui->modrinthToken->setText(modrinthToken);
+    ui->modrinthOAuthClientID->setText(s->get("ModrinthOAuthClientID").toString());
+    ui->modrinthOAuthClientSecret->setText(s->get("ModrinthOAuthClientSecret").toString());
+    refreshOAuthStatus();
     QString customUserAgent = s->get("UserAgentOverride").toString();
     ui->userAgentLineEdit->setText(customUserAgent);
     ui->technicClientID->setText(s->get("TechnicClientID").toString());
@@ -200,6 +221,8 @@ void APIPage::applySettings()
     s->set("FlameKeyOverride", flameKey);
     QString modrinthToken = ui->modrinthToken->text();
     s->set("ModrinthToken", modrinthToken);
+    s->set("ModrinthOAuthClientID", ui->modrinthOAuthClientID->text());
+    s->set("ModrinthOAuthClientSecret", ui->modrinthOAuthClientSecret->text());
     s->set("UserAgentOverride", ui->userAgentLineEdit->text());
     s->set("TechnicClientID", ui->technicClientID->text());
 }
@@ -208,6 +231,36 @@ bool APIPage::apply()
 {
     applySettings();
     return true;
+}
+
+void APIPage::refreshOAuthStatus()
+{
+    if (m_modrinthOAuth->isLoggedIn()) {
+        onModrinthLoggedIn(m_modrinthOAuth->username());
+    } else {
+        onModrinthLoggedOut();
+    }
+}
+
+void APIPage::onModrinthLoggedIn(const QString& username)
+{
+    ui->modrinthOAuthStatus->setText(tr("Logged in to Modrinth as %1").arg(username));
+    ui->modrinthLoginButton->setText(tr("Log Out"));
+    ui->modrinthLoginButton->setEnabled(true);
+}
+
+void APIPage::onModrinthLoggedOut()
+{
+    ui->modrinthOAuthStatus->clear();
+    ui->modrinthLoginButton->setText(tr("Log In"));
+    ui->modrinthLoginButton->setEnabled(true);
+}
+
+void APIPage::onModrinthLoginFailed(const QString& reason)
+{
+    ui->modrinthOAuthStatus->setText(tr("Login failed: %1").arg(reason));
+    ui->modrinthLoginButton->setText(tr("Log In"));
+    ui->modrinthLoginButton->setEnabled(true);
 }
 
 void APIPage::retranslate()

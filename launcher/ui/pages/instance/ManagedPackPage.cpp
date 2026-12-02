@@ -19,8 +19,11 @@
 #include "InstanceImportTask.h"
 #include "InstanceList.h"
 #include "InstanceTask.h"
+#include "Json.h"
 #include "Markdown.h"
 #include "StringUtils.h"
+
+#include "modplatform/flame/FlameModIndex.h"
 
 #include "ui/InstanceWindow.h"
 #include "ui/dialogs/CustomMessageBox.h"
@@ -480,6 +483,77 @@ void ManagedPackPage::updateFromUrl()
 
 void ManagedPackPage::updatePack(const QUrl& url, bool trusted, const QString& versionID, const QString& versionName)
 {
+    QUrl realUrl = url;
+
+    // format of 7-day share links: curseforge://install?gameId=432&code=CODEHERE
+    // format of CurseForge app links: curseforge://install?addonId=IDHERE&fileId=IDHERE
+    if (url.scheme() == "curseforge") {
+        const QUrlQuery query(url);
+        const auto shareCodes = query.allQueryItemValues("code");
+        const auto addonIds = query.allQueryItemValues("addonId");
+        const auto fileIds = query.allQueryItemValues("fileId");
+
+        if (!shareCodes.isEmpty()) {
+            // The CurseForge app resolves share links against the shared-profile API,
+            // which returns the modpack zip as a direct download. Treat the resolved
+            // link like any other direct download URL.
+            realUrl = QUrl(QStringLiteral("https://api.curseforge.com/v1/shared-profile/") + shareCodes.first());
+        } else if (!addonIds.isEmpty() && !fileIds.isEmpty()) {
+            auto addonId = addonIds.first();
+            auto fileId = fileIds.first();
+
+            auto [job, array] = FlameAPI::getFile(addonId, fileId);
+
+            QUrl resolvedUrl;
+            connect(job.get(), &Task::failed, this, [this](const QString& reason) {
+                CustomMessageBox::selectable(this, tr("Error"), reason, QMessageBox::Critical)->show();
+            });
+            connect(job.get(), &Task::succeeded, this, [this, array, addonId, fileId, &resolvedUrl] {
+                qDebug() << "Returned CFURL Json:\n" << array->toStdString().c_str();
+                auto doc = Json::requireDocument(*array);
+                if (!doc) {
+                    CustomMessageBox::selectable(this, tr("Error"), doc.error(), QMessageBox::Critical)->show();
+                    return;
+                }
+                auto data = doc->object()["data"].toObject();
+                // No way to find out if it's a mod or a modpack before here
+                auto versionRes = FlameMod::loadIndexedPackVersion(data);
+                if (!versionRes) {
+                    CustomMessageBox::selectable(this, tr("Error"), versionRes.error(), QMessageBox::Critical)->show();
+                    return;
+                }
+                auto version = versionRes.value();
+
+                // Have to use ensureString then use QUrl to get proper url encoding
+                resolvedUrl = QUrl(version.downloadUrl);
+                if (!resolvedUrl.isValid()) {
+                    CustomMessageBox::selectable(
+                        this, tr("Error"),
+                        tr("The modpack, mod, or resource %1 is blocked for third-parties! Please download it manually.").arg(version.fileName),
+                        QMessageBox::Critical)
+                        ->show();
+                    return;
+                }
+            });
+
+            {  // drop stack
+                ProgressDialog dlUrlDialog(this);
+                dlUrlDialog.showSkipButton();
+                dlUrlDialog.execWithTask(job.get());
+            }
+
+            if (resolvedUrl.isValid() && !resolvedUrl.isEmpty()) {
+                updatePack(resolvedUrl, trusted);
+            }
+            return;
+        } else {
+            CustomMessageBox::selectable(this, tr("Error"),
+                                         tr("Invalid curseforge link: missing addonId, fileId or code."), QMessageBox::Critical)
+                ->show();
+            return;
+        }
+    }
+
     QString confirmMessage;
     if (versionName.isEmpty()) {
         confirmMessage =
@@ -508,7 +582,7 @@ void ManagedPackPage::updatePack(const QUrl& url, bool trusted, const QString& v
     extraInfo.insert("pack_version_id", versionID);
     extraInfo.insert("original_instance_id", m_inst->id());
 
-    auto* extracted = new InstanceImportTask(url, trusted, this, std::move(extraInfo));
+    auto* extracted = new InstanceImportTask(realUrl, trusted, this, std::move(extraInfo));
 
     if (versionName.isEmpty()) {
         extracted->setName(m_inst->name());

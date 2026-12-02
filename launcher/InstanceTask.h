@@ -11,7 +11,7 @@ class MinecraftInstance;
 enum class InstanceNameChange : std::uint8_t { ShouldChange, ShouldKeep };
 [[nodiscard]] InstanceNameChange askForChangingInstanceName(QWidget* parent, const QString& oldName, const QString& newName);
 enum class ShouldUpdate : std::uint8_t { Update, SkipUpdating, Cancel };
-[[nodiscard]] ShouldUpdate askIfShouldUpdate(QWidget* parent, const QString& originalVersionName);
+[[nodiscard]] ShouldUpdate askIfShouldUpdate(QWidget* parent, const QString& originalVersionName, bool matchedByPackId = false);
 enum class ShouldDeleteSaves : std::uint8_t { NotAsked, Yes, No };
 [[nodiscard]] ShouldDeleteSaves askIfShouldDeleteSaves(QWidget* parent);
 

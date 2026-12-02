@@ -32,6 +32,7 @@
 #include "minecraft/mod/ModFolderModel.h"
 #include "modplatform/ModIndex.h"
 #include "modplatform/helpers/HashUtils.h"
+#include "modplatform/helpers/PackIdentity.h"
 #include "tasks/Task.h"
 
 const QStringList ModrinthPackExportTask::PREFIXES({ "mods/", "coremods/", "resourcepacks/", "texturepacks/", "shaderpacks/" });
@@ -238,8 +239,19 @@ void ModrinthPackExportTask::buildNextZip()
 
     setStatus(tr("Adding files for %1...").arg(job.name));
 
+    // Keep the id this instance already has; instances that weren't imported get a
+    // fresh random one. It is never derived from the files, so identical instances
+    // cannot end up with the same id.
+    auto packUuid = instance->getPackUuid();
+    if (packUuid.isEmpty()) {
+        packUuid = PackIdentity::createId();
+        instance->setPackUuid(packUuid);
+        instance->saveNow();
+    }
+
     auto zipTask = makeShared<MMCZip::ExportToZipTask>(job.output, gameRoot, files, "overrides/", true);
     zipTask->addExtraFile("modrinth.index.json", generateIndex(job));
+    zipTask->addExtraFile(PackIdentity::FILE_NAME, PackIdentity::serialize(packUuid));
 
     QList<QString> excludeFiles = resolvedFiles.keys();
     excludeFiles << sideExcludedFiles;

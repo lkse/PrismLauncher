@@ -683,6 +683,22 @@ MinecraftInstance* InstanceList::getInstanceByManagedName(const QString& managed
     return {};
 }
 
+QList<MinecraftInstance*> InstanceList::getInstancesByPackUuid(const QString& packUuid) const
+{
+    QList<MinecraftInstance*> matches;
+    if (packUuid.isEmpty()) {
+        return matches;
+    }
+
+    for (const auto& instance : m_instances) {
+        if (instance->getPackUuid() == packUuid) {
+            matches.append(instance.get());
+        }
+    }
+
+    return matches;
+}
+
 QModelIndex InstanceList::getInstanceIndexById(const QString& id) const
 {
     return index(getInstIndex(getInstanceById(id)));

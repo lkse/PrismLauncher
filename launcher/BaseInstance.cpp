@@ -133,6 +133,10 @@ BaseInstance::BaseInstance(SettingsObject* globalSettings, std::unique_ptr<Setti
     m_settings->registerSetting("ManagedPackVersionName", "");
     m_settings->registerSetting("ManagedPackURL", "");
 
+    // Stable identity carried by mrpacks exported from Prism. Unlike ManagedPackID
+    // this is not a platform id: it is a random UUID, so identical files never collide.
+    m_settings->registerSetting("PackUuid", "");
+
     m_settings->registerSetting("Profiler", "");
 }
 
@@ -186,6 +190,16 @@ QString BaseInstance::getManagedPackVersionID() const
 QString BaseInstance::getManagedPackVersionName() const
 {
     return m_settings->get("ManagedPackVersionName").toString();
+}
+
+QString BaseInstance::getPackUuid() const
+{
+    return m_settings->get("PackUuid").toString();
+}
+
+void BaseInstance::setPackUuid(const QString& uuid)
+{
+    m_settings->set("PackUuid", uuid);
 }
 
 void BaseInstance::setManagedPack(const QString& type,

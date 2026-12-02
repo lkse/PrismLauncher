@@ -302,14 +302,25 @@
            </widget>
           </item>
           <item>
-           <widget class="QLineEdit" name="modrinthToken">
-            <property name="enabled">
-             <bool>true</bool>
-            </property>
-            <property name="placeholderText">
-             <string>Use None</string>
-            </property>
-           </widget>
+           <layout class="QHBoxLayout" name="modrinthTokenLayout">
+            <item>
+             <widget class="QLineEdit" name="modrinthToken">
+              <property name="enabled">
+               <bool>true</bool>
+              </property>
+              <property name="placeholderText">
+               <string>Use None</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <widget class="QPushButton" name="modrinthLoginButton">
+              <property name="text">
+               <string>Log In</string>
+              </property>
+             </widget>
+            </item>
+           </layout>
           </item>
           <item>
            <widget class="QLabel" name="label_8">
@@ -321,6 +332,50 @@
             </property>
             <property name="openExternalLinks">
              <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLabel" name="modrinthOAuthStatus">
+            <property name="wordWrap">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLabel" name="modrinthOAuthClientIDLabel">
+            <property name="text">
+             <string>&amp;Modrinth OAuth Client ID:</string>
+            </property>
+            <property name="buddy">
+             <cstring>modrinthOAuthClientID</cstring>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLineEdit" name="modrinthOAuthClientID">
+            <property name="placeholderText">
+             <string>OAuth client ID (modrinth.com/settings/applications)</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLabel" name="modrinthOAuthClientSecretLabel">
+            <property name="text">
+             <string>&amp;Modrinth OAuth Client Secret:</string>
+            </property>
+            <property name="buddy">
+             <cstring>modrinthOAuthClientSecret</cstring>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLineEdit" name="modrinthOAuthClientSecret">
+            <property name="echoMode">
+             <enum>QLineEdit::Password</enum>
+            </property>
+            <property name="placeholderText">
+             <string>OAuth client secret</string>
             </property>
            </widget>
           </item>

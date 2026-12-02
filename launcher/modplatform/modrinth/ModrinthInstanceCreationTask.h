@@ -5,12 +5,14 @@
 #include <QByteArray>
 #include <QCryptographicHash>
 #include <QQueue>
+#include <QSet>
 #include <QString>
 #include <QUrl>
 #include <QVector>
 
 #include "BaseInstance.h"
 #include "InstanceTask.h"
+#include "modplatform/helpers/PackFileState.h"
 
 class Resource;
 
@@ -49,6 +51,10 @@ class ModrinthCreationTask final : public InstanceTask {
     void ensureMetaLoop();
     void setManagedPack(BaseInstance* instance);
 
+    /// Decide which pack files the user changed, so they are not overwritten on update.
+    void planPreservation(BaseInstance* inst, const QString& oldIndexFolder, const std::vector<File>& oldFiles);
+    void warnAboutIncompatibleUserMods(BaseInstance* inst);
+
     [[nodiscard]] bool promptForUntrustedMods();
 
    private:
@@ -57,6 +63,16 @@ class ModrinthCreationTask final : public InstanceTask {
 
     QString m_minecraftVersion, m_fabricVersion, m_quiltVersion, m_forgeVersion, m_neoForgeVersion;
     QString m_managedId, m_managedVersionId, m_managedName;
+
+    // Stable identity from the mrpack sidecar (or generated for packs without one).
+    QString m_packUuid;
+
+    // Preservation policy for this update.
+    PackFileState::FileHashes m_oldBase;
+    PackFileState::FileHashes m_newBaseline;
+    QSet<QString> m_keepUserPaths;
+    QSet<QString> m_skipDownload;
+    QStringList m_conflictingPaths;
 
     std::vector<File> m_files;
     Task::Ptr m_task;

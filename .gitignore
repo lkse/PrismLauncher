@@ -62,3 +62,6 @@ flatbuild
 
 # Snap
 *.snap
+
+# aqt (Qt installer) logs
+aqtinstall.log

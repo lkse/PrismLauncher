@@ -485,10 +485,16 @@ set(API_SOURCES
     modplatform/flame/FlamePackIndex.cpp
     modplatform/modrinth/ModrinthAPI.h
     modplatform/modrinth/ModrinthAPI.cpp
+    modplatform/modrinth/ModrinthOAuth.h
+    modplatform/modrinth/ModrinthOAuth.cpp
     modplatform/helpers/HashUtils.h
     modplatform/helpers/HashUtils.cpp
     modplatform/helpers/OverrideUtils.h
     modplatform/helpers/OverrideUtils.cpp
+    modplatform/helpers/PackIdentity.h
+    modplatform/helpers/PackIdentity.cpp
+    modplatform/helpers/PackFileState.h
+    modplatform/helpers/PackFileState.cpp
 
     modplatform/helpers/ExportToModList.h
     modplatform/helpers/ExportToModList.cpp

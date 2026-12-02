@@ -12,6 +12,9 @@
 #include "minecraft/mod/Mod.h"
 #include "modplatform/EnsureMetadataTask.h"
 #include "modplatform/helpers/OverrideUtils.h"
+#include "modplatform/helpers/PackIdentity.h"
+#include "modplatform/helpers/PackFileState.h"
+#include "modplatform/packwiz/Packwiz.h"
 
 #include "net/ChecksumValidator.h"
 
@@ -26,6 +29,8 @@
 #include "ui/pages/modplatform/OptionalModDialog.h"
 
 #include <QAbstractButton>
+#include <QDateTime>
+#include <QDirListing>
 #include <QFileInfo>
 #include <QHash>
 #include <vector>
@@ -46,22 +51,75 @@ void ModrinthCreationTask::executeTask()
 {
     auto* instanceList = APPLICATION->instances();
 
+    // An id carried by the pack is authoritative. Packs without one borrow the id
+    // of the instance they update, and brand new packs get a fresh random id.
+    const auto incomingUuid = PackIdentity::readId(m_stagingPath);
+    m_packUuid = incomingUuid;
+
     // FIXME: How to handle situations when there's more than one install already for a given modpack?
     BaseInstance* inst = nullptr;
+    bool matchedByPackId = false;
     if (auto originalId = originalInstanceID(); !originalId.isEmpty()) {
         inst = instanceList->getInstanceById(originalId);
         Q_ASSERT(inst);
-    } else {
+    } else if (!incomingUuid.isEmpty()) {
+        const auto matches = instanceList->getInstancesByPackUuid(incomingUuid);
+        if (matches.size() == 1) {
+            inst = matches.first();
+            matchedByPackId = true;
+        } else if (matches.size() > 1) {
+            // UUID4 collisions are vanishingly rare, but never silently pick one.
+            auto* dialog = CustomMessageBox::selectable(
+                m_parent, tr("Which instance is this pack?"),
+                tr("More than one instance has this modpack ID. Which one should be updated?"), QMessageBox::Question,
+                QMessageBox::Cancel);
+            QHash<QAbstractButton*, BaseInstance*> choices;
+            for (auto* candidate : matches) {
+                choices.insert(dialog->addButton(candidate->name(), QMessageBox::AcceptRole), candidate);
+            }
+            auto* cancelButton = dialog->button(QMessageBox::Cancel);
+            dialog->exec();
+            auto* clicked = dialog->clickedButton();
+            if (clicked == cancelButton || !choices.contains(clicked)) {
+                emitAborted();
+                return;
+            }
+            inst = choices.value(clicked);
+            matchedByPackId = true;
+        }
+    }
+
+    if (!inst) {
         inst = instanceList->getInstanceByManagedName(originalName());
 
         if (!inst) {
             inst = instanceList->getInstanceById(originalName());
-
-            if (!inst) {
-                createInstance();
-                return;
-            }
         }
+    }
+
+    if (incomingUuid.isEmpty() && inst) {
+        m_packUuid = inst->getPackUuid();
+    }
+    if (m_packUuid.isEmpty()) {
+        m_packUuid = PackIdentity::createId();
+    }
+
+    if (inst && !inst->getPackUuid().isEmpty() && !incomingUuid.isEmpty() && inst->getPackUuid() != incomingUuid) {
+        auto response = CustomMessageBox::selectable(
+                            m_parent, tr("Different modpack ID"),
+                            tr("This pack has a different modpack ID than the instance being updated. Updating may break the instance. "
+                               "Continue anyway?"),
+                            QMessageBox::Warning, QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
+                            ->exec();
+        if (response != QMessageBox::Yes) {
+            emitAborted();
+            return;
+        }
+    }
+
+    if (!inst) {
+        createInstance();
+        return;
     }
 
     QString indexPath = FS::PathCombine(m_stagingPath, "modrinth.index.json");
@@ -74,7 +132,7 @@ void ModrinthCreationTask::executeTask()
     auto versionStr = !versionName.isEmpty() ? tr(" (version %1)").arg(versionName) : "";
 
     if (shouldConfirmUpdate()) {
-        auto shouldUpdate = askIfShouldUpdate(m_parent, versionStr);
+        auto shouldUpdate = askIfShouldUpdate(m_parent, versionStr, matchedByPackId);
         if (shouldUpdate == ShouldUpdate::SkipUpdating) {
             createInstance();
             return;
@@ -93,8 +151,33 @@ void ModrinthCreationTask::executeTask()
     QString oldIndexPath(FS::PathCombine(oldIndexFolder, "modrinth.index.json"));
     QFileInfo oldIndexFile(oldIndexPath);
     if (oldIndexFile.exists()) {
-        std::vector<File> oldFiles;
-        parseManifest(oldIndexPath, oldFiles, false, false);
+        std::vector<File> oldFilesAll;
+        parseManifest(oldIndexPath, oldFilesAll, false, false);
+        auto oldFiles = oldFilesAll;
+
+        planPreservation(inst, oldIndexFolder, oldFilesAll);
+        warnAboutIncompatibleUserMods(inst);
+
+        if (!m_conflictingPaths.isEmpty()) {
+            auto* dialog = CustomMessageBox::selectable(
+                m_parent, tr("Pack files were changed on both sides"),
+                tr("You edited files that the new pack version also changes:\n\n%1\n\nKeep your versions, or use the pack's versions?")
+                    .arg(m_conflictingPaths.join('\n')),
+                QMessageBox::Warning, QMessageBox::Cancel);
+            auto* keepMine = dialog->addButton(tr("Keep my files"), QMessageBox::AcceptRole);
+            auto* usePack = dialog->addButton(tr("Use pack versions"), QMessageBox::ResetRole);
+            dialog->exec();
+            auto* clicked = dialog->clickedButton();
+            if (clicked != keepMine && clicked != usePack) {
+                emitAborted();
+                return;
+            }
+            if (clicked == usePack) {
+                // The pack wins everywhere, including files the user had edited.
+                m_keepUserPaths.clear();
+                m_skipDownload.clear();
+            }
+        }
 
         // Let's remove all duplicated, identical resources!
         for (auto filesIterator = m_files.begin(); filesIterator != m_files.end();) {
@@ -126,21 +209,25 @@ void ModrinthCreationTask::executeTask()
         // so we're fine removing them!
         if (!oldFiles.empty()) {
             for (const auto& file : oldFiles) {
-                scheduleToDelete(m_parent, oldMinecraftDir, file.path, true);
+                if (!m_keepUserPaths.contains(file.path)) {
+                    scheduleToDelete(m_parent, oldMinecraftDir, file.path, true);
+                }
             }
         }
 
-        // We will remove all the previous overrides, to prevent duplicate files!
-        // TODO: Currently 'overrides' will always override the stuff on update. How do we preserve unchanged overrides?
-        // FIXME: We may want to do something about disabled mods.
+        // Remove old overrides, except ones the user has edited since install.
         auto oldOverrides = Override::readOverrides("overrides", oldIndexFolder);
         for (const auto& entry : oldOverrides) {
-            scheduleToDelete(m_parent, oldMinecraftDir, entry);
+            if (!m_keepUserPaths.contains(entry)) {
+                scheduleToDelete(m_parent, oldMinecraftDir, entry);
+            }
         }
 
         auto oldClientOverrides = Override::readOverrides("client-overrides", oldIndexFolder);
         for (const auto& entry : oldClientOverrides) {
-            scheduleToDelete(m_parent, oldMinecraftDir, entry);
+            if (!m_keepUserPaths.contains(entry)) {
+                scheduleToDelete(m_parent, oldMinecraftDir, entry);
+            }
         }
     } else {
         // We don't have an old index file, so we may duplicate stuff!
@@ -164,6 +251,83 @@ void ModrinthCreationTask::executeTask()
     createInstance();
 }
 
+void ModrinthCreationTask::planPreservation(BaseInstance* inst, const QString& oldIndexFolder, const std::vector<File>& oldFiles)
+{
+    const QString gameRoot = inst->gameRoot();
+
+    // The snapshot is authoritative; older instances only have the index, whose
+    // hashes cover index-managed files but not pack overrides.
+    m_oldBase = PackFileState::read(oldIndexFolder);
+    if (m_oldBase.isEmpty()) {
+        for (const auto& file : oldFiles) {
+            m_oldBase.insert(file.path, file.hash.toHex());
+        }
+        logWarning(tr("No preservation baseline was found for this instance. Files from older pack overrides may be overwritten."));
+    }
+
+    // Capture the new pack's state now, before the dedupe pass drops identical files.
+    for (const auto& file : m_files) {
+        m_newBaseline.insert(file.path, file.hash.toHex());
+    }
+    PackFileState::merge(m_newBaseline, PackFileState::hashFolder(FS::PathCombine(m_stagingPath, "overrides")));
+    PackFileState::merge(m_newBaseline, PackFileState::hashFolder(FS::PathCombine(m_stagingPath, "client-overrides")));
+
+    for (auto it = m_oldBase.constBegin(); it != m_oldBase.constEnd(); ++it) {
+        const auto& path = it.key();
+        const QString livePath = FS::PathCombine(gameRoot, path);
+        const bool exists = QFile::exists(livePath);
+        const QString live = exists ? PackFileState::hashFile(livePath) : QString();
+        const bool disabledByUser = !exists && QFile::exists(livePath + ".disabled");
+        if (!disabledByUser && (!exists || live == it.value())) {
+            continue;
+        }
+
+        m_keepUserPaths.insert(path);
+        const bool packHasIt = m_newBaseline.contains(path);
+        if (packHasIt && m_newBaseline.value(path) != it.value()) {
+            // Both sides changed this file: keep the user's copy unless they say otherwise.
+            m_conflictingPaths.append(path);
+            m_skipDownload.insert(path);
+        } else if (!packHasIt) {
+            logWarning(tr("Kept your edited file that the pack no longer provides: %1").arg(path));
+        }
+    }
+}
+
+void ModrinthCreationTask::warnAboutIncompatibleUserMods(BaseInstance* inst)
+{
+    const QDir indexDir(FS::PathCombine(inst->gameRoot(), "mods", ".index"));
+    if (!indexDir.exists()) {
+        return;
+    }
+
+    ModPlatform::ModLoaderTypes expected{};
+    if (!m_fabricVersion.isEmpty())
+        expected |= ModPlatform::ModLoaderType::Fabric;
+    if (!m_quiltVersion.isEmpty())
+        expected |= ModPlatform::ModLoaderType::Quilt;
+    if (!m_forgeVersion.isEmpty())
+        expected |= ModPlatform::ModLoaderType::Forge;
+    if (!m_neoForgeVersion.isEmpty())
+        expected |= ModPlatform::ModLoaderType::NeoForge;
+
+    for (const auto& entry : QDirListing(indexDir.path(), QDirListing::IteratorFlag::FilesOnly)) {
+        const auto fileName = entry.fileName();
+        if (!fileName.endsWith(".pw.toml")) {
+            continue;
+        }
+        const auto mod = Packwiz::V1::getIndexForMod(indexDir, fileName.chopped(8));
+        if (!mod.isValid() || mod.lockUpdate) {
+            continue;
+        }
+        const bool wrongGame = !mod.mcVersions.isEmpty() && !mod.mcVersions.contains(m_minecraftVersion);
+        const bool wrongLoader = expected != 0 && !(mod.loaders & expected);
+        if (wrongGame || wrongLoader) {
+            logWarning(tr("User-added mod '%1' may be incompatible with the new pack version.").arg(mod.name.isEmpty() ? fileName : mod.name));
+        }
+    }
+}
+
 // https://docs.modrinth.com/docs/modpacks/format_definition/
 void ModrinthCreationTask::createInstance()
 {
@@ -172,6 +336,14 @@ void ModrinthCreationTask::createInstance()
     QString indexPath = FS::PathCombine(m_stagingPath, "modrinth.index.json");
     if (m_files.empty() && !parseManifest(indexPath, m_files, true, true)) {
         return;
+    }
+
+    if (m_newBaseline.isEmpty()) {
+        for (const auto& file : m_files) {
+            m_newBaseline.insert(file.path, file.hash.toHex());
+        }
+        PackFileState::merge(m_newBaseline, PackFileState::hashFolder(FS::PathCombine(m_stagingPath, "overrides")));
+        PackFileState::merge(m_newBaseline, PackFileState::hashFolder(FS::PathCombine(m_stagingPath, "client-overrides")));
     }
 
     // Keep index file in case we need it some other time (like when changing versions)
@@ -205,6 +377,17 @@ void ModrinthCreationTask::createInstance()
             return;
         }
     }
+
+    // Files whose user version wins must not be reintroduced by the commit overlay.
+    for (const auto& path : m_keepUserPaths) {
+        QFile::remove(FS::PathCombine(mcPath, path));
+        QFile::remove(FS::PathCombine(mcPath, path + ".disabled"));
+        m_newBaseline.remove(path);
+    }
+    for (const auto& path : m_skipDownload) {
+        m_newBaseline.remove(path);
+    }
+    PackFileState::write(parentFolder, !m_managedVersionId.isEmpty() ? m_managedVersionId : version(), m_newBaseline);
 
     if (!promptForUntrustedMods()) {
         emitAborted();
@@ -244,6 +427,7 @@ void ModrinthCreationTask::createInstance()
     }
 
     setManagedPack(m_newInstance.get());
+    m_newInstance->setPackUuid(m_packUuid);
 
     m_newInstance->setName(name());
     m_newInstance->saveNow();
@@ -256,6 +440,9 @@ void ModrinthCreationTask::createInstance()
     for (auto& file : m_files) {
         auto fileName = file.path;
         fileName = FS::RemoveInvalidPathChars(fileName);
+        if (m_skipDownload.contains(fileName)) {
+            continue;
+        }
         auto filePath = FS::PathCombine(rootModpackPath, fileName);
         if (!rootModpackUrl.isParentOf(QUrl::fromLocalFile(filePath))) {
             // This means we somehow got out of the root folder, so abort here to prevent exploits
@@ -544,30 +731,39 @@ void ModrinthCreationTask::finishInstall()
         }
 
         setManagedPack(*m_oldInstance);
+        (*m_oldInstance)->setPackUuid(m_packUuid);
     }
 
     if (shouldOverride()) {
-        bool deleteFailed = false;
+        bool backupFailed = false;
+        BaseInstance* oldInstance = m_oldInstance.value_or(nullptr);
 
         setAbortable(false);
-        setStatus(tr("Removing old conflicting files..."));
-        qDebug() << "Removing old files";
+        setStatus(tr("Backing up old conflicting files..."));
+
+        const auto backupDir = oldInstance
+                                   ? FS::PathCombine(oldInstance->instanceRoot(), "mrpack",
+                                                     QString("backup-%1").arg(QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss")))
+                                   : QString();
+        const QDir gameDir(oldInstance ? oldInstance->gameRoot() : QString());
 
         for (const QString& path : m_filesToRemove) {
-            if (!QFile::exists(path)) {
+            if (!QFile::exists(path) || backupDir.isEmpty()) {
                 continue;
             }
 
-            qDebug() << "Removing" << path;
+            const auto target = FS::PathCombine(backupDir, gameDir.relativeFilePath(path));
+            FS::ensureFilePathExists(target);
+            qDebug() << "Backing up" << path << "to" << target;
 
-            if (!QFile::remove(path)) {
-                qCritical() << "Could not remove" << path;
-                deleteFailed = true;
+            if (!FS::move(path, target)) {
+                qCritical() << "Could not back up" << path;
+                backupFailed = true;
             }
         }
 
-        if (deleteFailed) {
-            emitFailed(tr("Failed to remove old conflicting files."));
+        if (backupFailed) {
+            emitFailed(tr("Failed to back up old conflicting files."));
             return;
         }
     }

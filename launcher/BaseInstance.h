@@ -166,6 +166,10 @@ class BaseInstance : public QObject {
     QString getManagedPackVersionName() const;
     void setManagedPack(const QString& type, const QString& id, const QString& name, const QString& versionId, const QString& version);
 
+    /// Stable, random identity of the modpack this instance came from (or was exported as).
+    QString getPackUuid() const;
+    void setPackUuid(const QString& uuid);
+
     virtual QStringList extraArguments();
 
     /// Traits. Normally inside the version, depends on instance implementation.

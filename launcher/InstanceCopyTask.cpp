@@ -1,4 +1,5 @@
 #include "InstanceCopyTask.h"
+#include "modplatform/helpers/PackIdentity.h"
 #include <QDebug>
 #include <QtConcurrentRun>
 #include <memory>
@@ -135,6 +136,9 @@ void InstanceCopyTask::copyFinished()
     inst->setName(name());
     inst->setIconKey(m_instIcon);
     inst->regenerateUuid();
+    // A copy is a distinct instance even when every file is identical, so it
+    // must not share the original's pack identity.
+    inst->setPackUuid(PackIdentity::createId());
     if (!m_keepPlaytime) {
         inst->resetTimePlayed();
     }
